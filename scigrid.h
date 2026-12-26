@@ -1,13 +1,15 @@
 /*
- *  scigrid - scientific arrays (NetCDF classic, NetCDF-4, HDF5) drawn as one
- *  picture.
+ *  Scientific arrays: what the files that read them and draw them share.
+ *
+ *  The same header, sci_select.c and sci_picture.c are in two filters:
+ *
+ *    scigrid   reads NetCDF classic (sci_nc3.c) and draws (sci_draw.c); it hands
+ *              HDF5 files over
+ *    libhdf5   reads HDF5 and NetCDF-4 (hdf5_read.c), and writes the array to be
+ *              drawn as NetCDF classic (hdf5_grid.c), for scigrid
  *
  *  Nothing here sees GPAC: these files build natively too, which is how the
  *  values are compared with those of other readers.
- *
- *    sci_grid.c   the choice of the variable, the missing values, the picture
- *    sci_nc3.c    NetCDF classic: CDF-1, CDF-2 and CDF-5
- *    sci_hdf5.c   HDF5 and NetCDF-4, with the HDF5 library
  */
 #ifndef SCIGRID_H
 #define SCIGRID_H
@@ -33,7 +35,13 @@ typedef struct
 	char info[256]; /* the variable drawn, or what was refused */
 } SciPicture;
 
+/* sci_draw.c, for NetCDF classic */
 int scigrid_draw(const unsigned char *data, size_t size, SciPicture *pic);
+/* Whether the file is HDF5, NetCDF-4 included. */
+int sci_is_hdf5(const unsigned char *data, size_t size);
+/* hdf5_grid.c: the array of an HDF5 file, as NetCDF classic. The result is
+ * written into what room() returns, asked for once; NULL is out of memory. */
+int hdf5_to_netcdf(const unsigned char *data, size_t size, unsigned char *(*room)(void *udta, size_t size), void *udta, char info[256]);
 
 /* ---- what the readers and sci_grid.c share ---- */
 
@@ -141,14 +149,24 @@ typedef struct SciFile
 int sci_nc3_open(SciFile *f);
 int sci_hdf5_open(SciFile *f);
 
+/* ---- sci_select.c and sci_picture.c ---- */
+
+uint64_t sci_var_total(const SciVar *v); /* how many values, 0 when that does not fit */
+int sci_is_picture(const SciVar *v);
+SciVar *sci_choose_var(SciFile *f);
+/* One value in how many is kept for a side of 4096 at most, and how many that
+ * leaves. */
+uint64_t sci_step(uint64_t a, uint64_t b);
+unsigned int sci_kept(uint64_t n, uint64_t step);
+int sci_draw_picture(SciFile *f, const SciVar *v, SciPicture *pic);
+void sci_close(SciFile *f);
+
 /* A new variable, or NULL without memory or past SCI_MAX_VARS. */
 SciVar *sci_add_var(SciFile *f);
 SciAttr sci_attr_id(const char *name, size_t len);
 void sci_attr_numbers(SciVar *v, SciAttr id, SciClass cls, const double *val, int count);
 /* text is not terminated by a zero. */
 void sci_attr_text(SciVar *v, SciAttr id, const char *text, size_t len);
-
-/* ---- what the comparisons use ---- */
 
 typedef struct
 {
@@ -161,6 +179,9 @@ typedef struct
 	double *values; /* rows * cols, as stored in the file or, if !raw, unpacked and NaN when missing */
 } SciGrid;
 
+int sci_read_grid(SciFile *f, const SciVar *v, int raw, SciGrid *g);
+
+/* what the comparisons use */
 int scigrid_read(const unsigned char *data, size_t size, int raw, SciGrid *g, char *info);
 
 #endif

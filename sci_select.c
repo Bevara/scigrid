@@ -1,6 +1,6 @@
 /*
- *  The choice of the variable, the missing values and the picture. The files
- *  are read by sci_nc3.c and sci_hdf5.c.
+ *  The choice of the variable, its missing values and the way it is turned.
+ *  The same file is in the scigrid and libhdf5 filters.
  */
 #include <float.h>
 #include <math.h>
@@ -9,13 +9,9 @@
 #include <string.h>
 
 #include "scigrid.h"
-#include "viridis.h"
 
 /* No fused operations: the same values on every machine. */
 #pragma STDC FP_CONTRACT OFF
-
-/* The colour of what is missing. */
-#define MISSING_GREY 128
 
 /* ---- variables and attributes, filled in by the readers ---- */
 
@@ -222,7 +218,7 @@ void sci_attr_text(SciVar *v, SciAttr id, const char *text, size_t len)
 	}
 }
 
-static void close_file(SciFile *f)
+void sci_close(SciFile *f)
 {
 	int i;
 	if (f->close)
@@ -307,7 +303,8 @@ static void exclude_named(SciVar **sorted, int n, const SciVar *v, const char *t
 	{
 		size_t len = strcspn(text, " \t\r\n,"), up = dir;
 		const char *word = text;
-		text += len + strspn(text + len, " \t\r\n,");
+		for (text += len; *text && strchr(" \t\r\n,", *text); text++)
+			;
 		if (len && word[0] == '/')
 		{
 			word++;
@@ -356,7 +353,7 @@ static int is_bounds_name(const SciVar *v)
 }
 
 /* How many values, 0 when the number does not fit. */
-static uint64_t var_total(const SciVar *v)
+uint64_t sci_var_total(const SciVar *v)
 {
 	uint64_t n = 1;
 	int i;
@@ -370,7 +367,7 @@ static uint64_t var_total(const SciVar *v)
 }
 
 /* A picture as such: of the class IMAGE of HDF5, or bytes of rows x columns x 3. */
-static int is_picture(const SciVar *v)
+int sci_is_picture(const SciVar *v)
 {
 	if (v->is_image)
 		return 1;
@@ -379,7 +376,7 @@ static int is_picture(const SciVar *v)
 
 /* The largest picture; else the largest variable whose last two dimensions are
  * longer than one; else the largest. The first one in the file wins a draw. */
-static SciVar *choose_var(SciFile *f)
+SciVar *sci_choose_var(SciFile *f)
 {
 	SciVar **sorted, *best = NULL;
 	uint64_t best_total = 0;
@@ -408,10 +405,10 @@ static SciVar *choose_var(SciFile *f)
 			continue;
 		if (is_latitude(v) || is_longitude(v) || is_bounds_name(v))
 			continue;
-		total = var_total(v);
+		total = sci_var_total(v);
 		if (!total)
 			continue;
-		rank = is_picture(v) ? 3 : v->dims[v->ndims - 1] > 1 && v->dims[v->ndims - 2] > 1 ? 2
+		rank = sci_is_picture(v) ? 3 : v->dims[v->ndims - 1] > 1 && v->dims[v->ndims - 2] > 1 ? 2
 																						   : 1;
 		if (rank > best_rank || (rank == best_rank && total > best_total))
 		{
@@ -593,318 +590,26 @@ static int axis_direction(SciFile *f, const SciVar *v, int from_last)
 	for (i = 0; i < f->nvars; i++)
 	{
 		const SciVar *u = &f->vars[i];
-		if (u->cls != SCI_OTHER && u->ndims >= 2 && u->dims[u->ndims - 1] == v->dims[v->ndims - 1] && u->dims[u->ndims - 2] == v->dims[v->ndims - 2] && var_total(u) && (from_last ? is_latitude(u) : is_longitude(u)))
+		if (u->cls != SCI_OTHER && u->ndims >= 2 && u->dims[u->ndims - 1] == v->dims[v->ndims - 1] && u->dims[u->ndims - 2] == v->dims[v->ndims - 2] && sci_var_total(u) && (from_last ? is_latitude(u) : is_longitude(u)))
 			return direction(f, u, n, from_last);
 	}
 	return 0;
 }
 
-/* ---- the range of the colours ---- */
+/* ---- what is read of it ---- */
 
-static uint64_t order_key(double x)
-{
-	uint64_t b;
-	memcpy(&b, &x, 8);
-	return b >> 63 ? ~b : b | 1ull << 63;
-}
-
-/* The k-th smallest of the values that are not NaN, sixteen bits at a time:
- * exact, and in constant memory. */
-static double kth(const double *val, size_t n, size_t k, uint32_t *hist)
-{
-	uint64_t prefix = 0, key;
-	double x;
-	int shift;
-	for (shift = 48; shift >= 0; shift -= 16)
-	{
-		size_t i;
-		uint32_t b;
-		memset(hist, 0, 65536 * sizeof(*hist));
-		for (i = 0; i < n; i++)
-		{
-			if (isnan(val[i]))
-				continue;
-			key = order_key(val[i]);
-			if (shift == 48 || key >> (shift + 16) == prefix)
-				hist[key >> shift & 0xFFFF]++;
-		}
-		for (b = 0; b < 65535 && k >= hist[b]; b++)
-			k -= hist[b];
-		prefix = prefix << 16 | b;
-	}
-	key = prefix >> 63 ? prefix & ~(1ull << 63) : ~prefix;
-	memcpy(&x, &key, 8);
-	return x;
-}
-
-/* The percentile p, interpolated between the two values around it. */
-static double percentile(const double *val, size_t n, size_t finite, double p, uint32_t *hist)
-{
-	double pos = (double)(finite - 1) * p, a, b, t;
-	size_t k = (size_t)pos;
-	t = pos - (double)k;
-	a = kth(val, n, k, hist);
-	if (t <= 0 || k + 1 >= finite)
-		return a;
-	b = kth(val, n, k + 1, hist);
-	return a * (1 - t) + b * t;
-}
-
-/* 2 to 98 %; the whole range when that is a single value. */
-static int colour_range(const double *val, size_t n, double *lo, double *hi)
-{
-	size_t i, finite = 0;
-	double mn = INFINITY, mx = -INFINITY;
-	uint32_t *hist;
-	*lo = *hi = 0;
-	for (i = 0; i < n; i++)
-		if (!isnan(val[i]))
-		{
-			finite++;
-			if (val[i] < mn)
-				mn = val[i];
-			if (val[i] > mx)
-				mx = val[i];
-		}
-	if (!finite)
-		return SCI_OK;
-	hist = (uint32_t *)malloc(65536 * sizeof(*hist));
-	if (!hist)
-		return SCI_ERR_MEMORY;
-	*lo = percentile(val, n, finite, 0.02, hist);
-	*hi = percentile(val, n, finite, 0.98, hist);
-	free(hist);
-	if (!(*lo < *hi))
-	{
-		*lo = mn;
-		*hi = mx;
-	}
-	return SCI_OK;
-}
-
-/* ---- drawing ---- */
-
-static uint64_t step_for(uint64_t a, uint64_t b)
+uint64_t sci_step(uint64_t a, uint64_t b)
 {
 	uint64_t m = a > b ? a : b;
 	return m / SCI_MAX_SIDE + (m % SCI_MAX_SIDE ? 1 : 0);
 }
 
-static unsigned int kept(uint64_t n, uint64_t step)
+unsigned int sci_kept(uint64_t n, uint64_t step)
 {
 	return (unsigned int)((n - 1) / step + 1);
 }
 
-static int draw_grid(const SciGrid *g, SciPicture *pic)
-{
-	unsigned int side = g->rows > g->cols ? g->rows : g->cols;
-	unsigned int zoom = side < SCI_MIN_SIDE ? (SCI_MIN_SIDE + side - 1) / side : 1, r, c, k;
-	size_t stride = (size_t)g->cols * zoom * 3;
-	double lo, hi;
-	int e = colour_range(g->values, (size_t)g->rows * g->cols, &lo, &hi);
-	if (e != SCI_OK)
-		return e;
-	pic->width = g->cols * zoom;
-	pic->height = g->rows * zoom;
-	pic->rgb = (unsigned char *)malloc(stride * pic->height);
-	if (!pic->rgb)
-		return SCI_ERR_MEMORY;
-	for (r = 0; r < g->rows; r++)
-	{
-		const double *src = g->values + (size_t)(g->flip_rows ? g->rows - 1 - r : r) * g->cols;
-		unsigned char *line = pic->rgb + stride * r * zoom, *dst = line;
-		for (c = 0; c < g->cols; c++)
-		{
-			double x = src[g->flip_cols ? g->cols - 1 - c : c];
-			unsigned char grey[3] = {MISSING_GREY, MISSING_GREY, MISSING_GREY};
-			const unsigned char *rgb = grey;
-			if (!isnan(x))
-			{
-				double t = 0.5;
-				if (lo < hi)
-					t = isfinite(hi - lo) ? (x - lo) / (hi - lo) : (x / 2 - lo / 2) / (hi / 2 - lo / 2);
-				t *= 256;
-				rgb = viridis[!(t > 0) ? 0 : t >= 255 ? 255
-													  : (int)t];
-			}
-			for (k = 0; k < zoom; k++, dst += 3)
-				memcpy(dst, rgb, 3);
-		}
-		for (k = 1; k < zoom; k++)
-			memcpy(line + stride * k, line, stride);
-	}
-	return SCI_OK;
-}
-
-static unsigned char to_byte(double x)
-{
-	return !(x > 0) ? 0 : x >= 255 ? 255
-								   : (unsigned char)(x + 0.5);
-}
-
-/* A picture as such, at its own size: grey, with a palette, or three colours. */
-static int draw_picture(SciFile *f, const SciVar *v, SciPicture *pic)
-{
-	int nd = v->ndims, ay = nd - 2, ax = nd - 1, ac = -1, i, e, colours = -1, k;
-	uint64_t start[SCI_MAX_DIMS] = {0}, step[SCI_MAX_DIMS], count[SCI_MAX_DIMS], s;
-	unsigned char pal[256][3];
-	double *buf, lo = 0, hi = 255;
-	unsigned int w, h, r, c, block, n;
-	size_t line, cs, xs;
-
-	if (nd >= 3 && (!v->is_image || v->subclass == 'T' || !v->subclass))
-	{
-		int mode = v->interlace;
-		if (!v->is_image || !mode)
-			mode = v->dims[nd - 1] == 3 ? 'P' : v->dims[nd - 3] == 3 ? 'C'
-											: v->dims[nd - 2] == 3	 ? 'L'
-																	 : 0;
-		if (mode)
-		{
-			ac = mode == 'P' ? nd - 1 : mode == 'L' ? nd - 2
-													: nd - 3;
-			ay = mode == 'C' ? nd - 2 : nd - 3;
-			ax = mode == 'P' ? nd - 2 : nd - 1;
-			if (v->dims[ac] != 3 || v->cls != SCI_UINT || v->size > 2)
-			{
-				snprintf(pic->info, sizeof(pic->info), "%.200s: colours that are not bytes", v->name);
-				return SCI_ERR_VARIANT;
-			}
-			if (v->size == 2)
-				hi = 65535;
-		}
-	}
-	if (ac < 0 && v->subclass != 'G' && v->has_palette && v->cls != SCI_FLOAT && f->palette)
-	{
-		memset(pal, 0, sizeof(pal));
-		colours = f->palette(f, v, pal);
-	}
-
-	s = step_for(v->dims[ax], v->dims[ay]);
-	for (i = 0; i < nd; i++)
-		step[i] = count[i] = 1;
-	step[ax] = step[ay] = s;
-	w = kept(v->dims[ax], s);
-	h = kept(v->dims[ay], s);
-	count[ax] = w;
-	if (ac >= 0)
-		count[ac] = 3;
-	line = (size_t)w * (ac >= 0 ? 3 : 1);
-	cs = ac == nd - 1 ? 1 : w; /* from one colour to the next, pixel and line */
-	xs = ac == nd - 1 ? 3 : 1;
-	if (ac < 0)
-		block = h; /* its lowest and highest values may be needed */
-	else
-	{
-		block = (unsigned int)((1 << 22) / line);
-		block = block < 1 ? 1 : block > h ? h
-										  : block;
-	}
-
-	pic->rgb = (unsigned char *)malloc((size_t)w * h * 3);
-	buf = (double *)malloc(line * block * sizeof(double));
-	if (!pic->rgb || !buf)
-	{
-		free(buf);
-		return SCI_ERR_MEMORY;
-	}
-	pic->width = w;
-	pic->height = h;
-	for (r = 0; r < h; r += n)
-	{
-		n = h - r < block ? h - r : block;
-		start[ay] = r * s;
-		count[ay] = n;
-		e = f->read(f, v, start, step, count, buf);
-		if (e != SCI_OK)
-		{
-			free(buf);
-			return e;
-		}
-		if (ac == nd - 3)
-			cs = (size_t)w * n;
-		if (ac < 0 && colours <= 0 && (v->cls != SCI_UINT || v->size != 1 || v->subclass == 'B'))
-		{
-			size_t j;
-			lo = INFINITY;
-			hi = -INFINITY;
-			for (j = 0; j < line * n; j++)
-				if (isfinite(buf[j]))
-				{
-					lo = buf[j] < lo ? buf[j] : lo;
-					hi = buf[j] > hi ? buf[j] : hi;
-				}
-			if (v->subclass == 'B')
-			{
-				lo = 0;
-				hi = hi > 0 ? hi : 1;
-			}
-			else if (v->has_range)
-			{
-				lo = v->range[0];
-				hi = v->range[1];
-			}
-			if (!(lo < hi))
-				hi = lo + 1;
-		}
-		for (k = 0; k < (int)n; k++)
-		{
-			unsigned int y = r + (unsigned int)k;
-			unsigned char *dst = pic->rgb + (size_t)(v->origin & 2 ? h - 1 - y : y) * w * 3;
-			const double *src = buf + (ac == nd - 3 ? (size_t)w : line) * (size_t)k;
-			for (c = 0; c < w; c++)
-			{
-				unsigned char *p = dst + (size_t)(v->origin & 1 ? w - 1 - c : c) * 3;
-				if (ac >= 0)
-				{
-					for (i = 0; i < 3; i++)
-						p[i] = to_byte(src[c * xs + cs * (size_t)i] * 255 / hi);
-				}
-				else if (colours > 0)
-				{
-					double x = src[c];
-					if (x >= 0 && x < colours)
-						memcpy(p, pal[(int)x], 3);
-					else
-						memset(p, 0, 3);
-				}
-				else
-				{
-					unsigned char g = to_byte((src[c] / 2 - lo / 2) / (hi / 2 - lo / 2) * 255);
-					memset(p, v->white_is_zero ? 255 - g : g, 3);
-				}
-			}
-		}
-	}
-	free(buf);
-	return SCI_OK;
-}
-
-/* ---- the whole file ---- */
-
-static int open_file(SciFile *f, const unsigned char *data, size_t size, char *info)
-{
-	size_t at;
-	memset(f, 0, sizeof(*f));
-	f->data = data;
-	f->size = size;
-	f->info = info;
-	if (size >= 4 && !memcmp(data, "CDF", 3) && (data[3] == 1 || data[3] == 2 || data[3] == 5))
-		return sci_nc3_open(f);
-	/* HDF5 lets something else come first, over 512 bytes and their doubles */
-	for (at = 0; size >= 8 && at <= size - 8; at = at ? at * 2 : 512)
-		if (!memcmp(data + at, "\211HDF\r\n\032\n", 8))
-			return sci_hdf5_open(f);
-	if (size >= 4 && !memcmp(data, "\016\003\023\001", 4))
-		snprintf(info, 256, "HDF4 is not read");
-	else if (size >= 4 && (!memcmp(data, "\315\363\0\1", 4) || !memcmp(data, "\315\363\0\2", 4) || !memcmp(data, "\0\0\377\377", 4)))
-		snprintf(info, 256, "the CDF of NASA is not read");
-	else
-		snprintf(info, 256, "neither NetCDF nor HDF5");
-	return SCI_ERR_VARIANT;
-}
-
-static int read_grid(SciFile *f, const SciVar *v, int raw, SciGrid *g)
+int sci_read_grid(SciFile *f, const SciVar *v, int raw, SciGrid *g)
 {
 	uint64_t start[SCI_MAX_DIMS] = {0}, step[SCI_MAX_DIMS], count[SCI_MAX_DIMS];
 	int i, e, nd = v->ndims;
@@ -913,9 +618,9 @@ static int read_grid(SciFile *f, const SciVar *v, int raw, SciGrid *g)
 	snprintf(g->name, sizeof(g->name), "%s", v->name);
 	g->full_rows = v->dims[nd - 2];
 	g->full_cols = v->dims[nd - 1];
-	g->step = step_for(g->full_rows, g->full_cols);
-	g->rows = kept(g->full_rows, g->step);
-	g->cols = kept(g->full_cols, g->step);
+	g->step = sci_step(g->full_rows, g->full_cols);
+	g->rows = sci_kept(g->full_rows, g->step);
+	g->cols = sci_kept(g->full_cols, g->step);
 	for (i = 0; i < nd; i++)
 		step[i] = count[i] = 1;
 	step[nd - 2] = step[nd - 1] = g->step;
@@ -936,66 +641,4 @@ static int read_grid(SciFile *f, const SciVar *v, int raw, SciGrid *g)
 	g->flip_rows = axis_direction(f, v, 1) > 0;
 	g->flip_cols = axis_direction(f, v, 0) < 0;
 	return SCI_OK;
-}
-
-int scigrid_read(const unsigned char *data, size_t size, int raw, SciGrid *g, char *info)
-{
-	SciFile f;
-	const SciVar *v;
-	int e;
-	info[0] = 0;
-	memset(g, 0, sizeof(*g));
-	e = open_file(&f, data, size, info);
-	if (e == SCI_OK)
-	{
-		v = choose_var(&f);
-		e = v ? f.check(&f, v, var_total(v)) : SCI_ERR_EMPTY;
-		if (e == SCI_OK)
-			e = read_grid(&f, v, raw, g);
-		if (v)
-			g->is_image = is_picture(v);
-	}
-	close_file(&f);
-	return e;
-}
-
-int scigrid_draw(const unsigned char *data, size_t size, SciPicture *pic)
-{
-	SciFile f;
-	const SciVar *v;
-	SciGrid g;
-	int e;
-	memset(pic, 0, sizeof(*pic));
-	e = open_file(&f, data, size, pic->info);
-	if (e == SCI_OK)
-	{
-		v = choose_var(&f);
-		if (!v)
-		{
-			snprintf(pic->info, sizeof(pic->info), "no array of numbers with two dimensions");
-			e = SCI_ERR_EMPTY;
-		}
-		else if ((e = f.check(&f, v, var_total(v))) != SCI_OK)
-			;
-		else if (is_picture(v))
-			e = draw_picture(&f, v, pic);
-		else
-		{
-			e = read_grid(&f, v, 0, &g);
-			if (e == SCI_OK)
-				e = draw_grid(&g, pic);
-			free(g.values);
-		}
-		if (e == SCI_OK)
-			snprintf(pic->info, sizeof(pic->info), "%s", v->name);
-	}
-	close_file(&f);
-	if (e != SCI_OK)
-	{
-		if (!pic->info[0])
-			snprintf(pic->info, sizeof(pic->info), "damaged or cut header");
-		free(pic->rgb);
-		pic->rgb = NULL;
-	}
-	return e;
 }

@@ -1,9 +1,15 @@
 # scigrid
-This filter draws the largest array of a NetCDF (classic, 64-bit offset, CDF-5 and NetCDF-4) or HDF5 file as a colour map, and shows the pictures stored in HDF5 files.
+This filter draws the largest array of a NetCDF classic file (64-bit offset and CDF-5 included) as a colour map. NetCDF-4 files are HDF5: it hands them over to the filter that reads those.
 
-NetCDF classic is read by a small reader written here, HDF5 and NetCDF-4 by the
-[HDF5 library](https://github.com/HDFGroup/hdf5) of The HDF Group, for reading
-only and from memory: no other file is ever opened.
+NetCDF classic is read by a small reader written here. HDF5 and NetCDF-4 take a
+library fifty times larger, which is in a filter of its own,
+[libhdf5](https://github.com/Bevara/libhdf5), loaded for those files only:
+
+- `.nc` and `.cdf` files come here. When the first bytes are those of HDF5, the
+  file goes on unchanged as `.h5`;
+- `libhdf5` takes `.h5`, `.hdf5`, `.he5` and `.nc4`, applies the rules below to
+  the file, and passes the array on as NetCDF classic;
+- this filter draws it.
 
 ## Which array is drawn
 
@@ -46,28 +52,14 @@ level...), the first index is drawn.
 
 ## What is read
 
-| | Read | Not read |
-|---|---|---|
-| NetCDF classic | CDF-1, CDF-2, CDF-5, all types, records, records without a count | |
-| HDF5, NetCDF-4 | integers and floating point up to 64 bits, both byte orders; contiguous, compact and chunked; deflate, shuffle, fletcher32, szip, n-bit, scale-offset; groups | LZF, Blosc, Zstandard, LZ4, bzip2 and other plug-in filters; virtual datasets, values in other files, external links |
-| Arrays | numbers with two dimensions or more | compounds, text, booleans and other enumerations, complex numbers, arrays with one dimension |
+CDF-1, CDF-2 and CDF-5, all types, records, records without a count. Arrays of
+numbers with two dimensions or more: neither text nor arrays with one dimension.
 
 HDF4 (`.hdf`) and the CDF of NASA, which also uses `.cdf`, are other formats and
 are refused. A file is recognized by its first bytes, not by its name.
 
 Numbers are handled as 64-bit floating point: 64-bit integers above 2^53 are
 rounded.
-
-## Building the HDF5 library
-
-`lib/libhdf5.a` is HDF5 2.3.1 with emscripten's zlib and libaec 1.1.6 for szip,
-without threads, tools or plug-ins. All its allocations go through `h5_malloc`,
-`h5_calloc` and `h5_realloc` of `sci_hdf5.c`, which hold damaged files to sizes
-in proportion to theirs. A patch leaves out the conversions between types that
-have a general form besides (a quarter of the module) and mends five faults met
-with damaged files. Its licence and that of libaec, both BSD-style, are beside
-it. `sci_stubs.c` has the functions of the C library that the solvers do not
-export.
 
 ## Requirements
 

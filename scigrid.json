@@ -1,11 +1,11 @@
 {
     "name": "scigrid",
-    "version": "1.0.0",
-    "description": "Scientific array viewer (NetCDF, HDF5)",
+    "version": "1.1.0",
+    "description": "Scientific array viewer (NetCDF)",
     "filters": [
         "scigriddec"
     ],
-    "help": "This filter draws the largest array of a NetCDF (classic, 64-bit offset, CDF-5 and NetCDF-4) or HDF5 file as a colour map, and shows the pictures stored in HDF5 files.",
+    "help": "This filter draws the largest array of a NetCDF classic file (64-bit offset and CDF-5 included) as a colour map. NetCDF-4 files are HDF5: it hands them over to the filter that reads those.",
     "support": [
         "image"
     ],
@@ -15,11 +15,7 @@
     },
     "extension": {
         "nc": "img",
-        "nc4": "img",
-        "cdf": "img",
-        "h5": "img",
-        "hdf5": "img",
-        "he5": "img"
+        "cdf": "img"
     },
     "using": [
         "mm_solver_minimal_1.0.1",
@@ -43,7 +39,7 @@
     ],
     "patents": {
         "status": "royalty-free",
-        "note": "NetCDF classic (Unidata, OGC standard, open specification), HDF5 (The HDF Group, open specification, BSD-style library); szip as the extended Golomb-Rice coding of CCSDS 121.0-B (libaec, BSD)",
-        "checked": "2026-12-25"
+        "note": "NetCDF classic (Unidata, OGC standard, open specification)",
+        "checked": "2026-12-26"
     }
 }
